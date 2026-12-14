@@ -13,7 +13,12 @@ import {
   verifyRevision,
   writable,
 } from '../../../src/aie/api/write-schema.js';
-import { SessionCodec, sessionFingerprint } from '../../../src/aie/auth/session-codec.js';
+import {
+  compatibleSessionCodecs,
+  defaultSessionIdentity,
+  SessionCodec,
+  sessionFingerprint,
+} from '../../../src/aie/auth/session-codec.js';
 import { SessionStorage } from '../../../src/aie/auth/session-storage.js';
 import { matches } from '../../../src/aie/projects/findings.js';
 import { Operations } from '../../../src/aie/runtime/operations.js';
@@ -131,6 +136,43 @@ describe('BE4P shared session codec and storage', () => {
     await fs.writeFile(file, 'partial');
     await expect(new SessionStorage(file).read()).rejects.toMatchObject({ code: 'AIE_SESSION_UNREADABLE' });
     expect(await fs.readFile(file, 'utf8')).toBe('partial');
+  });
+  it('aligns default Windows identity with .NET Environment.MachineName and decodes legacy hostname variants', async () => {
+    expect(
+      defaultSessionIdentity({
+        platform: 'win32',
+        env: { COMPUTERNAME: 'WS-AZHUKOV-PTDE' },
+        username: 'azhukov',
+        hostname: 'ws-azhukov-ptdemo.ptdemo.local',
+      }),
+    ).toEqual({ user: 'azhukov', machine: 'WS-AZHUKOV-PTDE' });
+    expect(
+      defaultSessionIdentity({
+        platform: 'win32',
+        env: {},
+        username: 'azhukov',
+        hostname: 'desktop-long-hostname-123.local',
+      }),
+    ).toEqual({ user: 'azhukov', machine: 'DESKTOP-LONG-HO' });
+
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ptai-compat-'));
+    temporary.push(root);
+    const file = path.join(root, 'shared_variables');
+    const source = {
+      platform: 'win32' as const,
+      env: { COMPUTERNAME: 'WS-AZHUKOV-PTDE' },
+      username: 'azhukov',
+      hostname: 'ws-azhukov-ptdemo',
+    };
+    const primary = defaultSessionIdentity(source);
+    const decoders = compatibleSessionCodecs(source);
+    const storage = new SessionStorage(file, new SessionCodec(primary.user, primary.machine), decoders);
+
+    await fs.writeFile(file, new SessionCodec('azhukov', 'ws-azhukov-ptdemo').encode(session));
+    expect(await storage.read()).toEqual(session);
+
+    await fs.writeFile(file, new SessionCodec('azhukov', 'WS-AZHUKOV-PTDE').encode(session));
+    expect(await storage.read()).toEqual(session);
   });
 });
 
