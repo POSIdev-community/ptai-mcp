@@ -137,7 +137,7 @@ export class Settings {
         return this.api.empty(
           this.api.projects.apiProjectsProjectIdAnalysisRulesPutRaw({
             projectId,
-            analysisRulesUpdateSettingsModel: writeDto(WriteModelName.AnalysisRules, value),
+            analysisRulesUpdateSettingsModel: writeDto(WriteModelName.AnalysisRules, value, this.api.serverVersion),
           }),
         );
       case SettingsSection.Policies:

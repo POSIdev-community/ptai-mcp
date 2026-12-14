@@ -22,6 +22,7 @@ npm package does not require an analyzer or access to a private package registry
 | `src/telemetry`                                          | Closed attribute allowlists and optional metric export            |
 | `src/vendor/aie-v63`                                     | Generated API client and Swagger contract                         |
 | `src/vendor/aie-v64`                                     | Generated 6.4 write schemas and source fingerprints               |
+| `src/vendor/aie-v65`                                     | Generated 6.5 write schemas, endpoint adapters and fingerprints   |
 | `assets/aie-login`                                       | Login HTML, CSS, browser JavaScript, SVG and fonts                |
 
 The MCP dispatcher validates untrusted arguments once and selects a typed handler.

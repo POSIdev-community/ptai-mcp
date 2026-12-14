@@ -328,17 +328,17 @@ describe('shared AIE session lifecycle', () => {
     await expect(service.require()).rejects.toMatchObject({ code: 'AIE_LOGIN_REQUIRED' });
     await expect(service.auth({ action: 'login' })).rejects.toMatchObject({ code: 'AIE_SERVER_REQUIRED' });
   });
-  it('validates 6.4 with the 6.3 API before publishing a new shared session', async () => {
-    const { service, store, exchange } = await fixture('6.4.0');
+  it.each(['6.4.0', '6.5.0'])('validates %s before publishing a new shared session', async (version) => {
+    const { service, store, exchange } = await fixture(version);
     await service.auth({ action: 'login', server_url: 'https://example.com' });
     await exchange();
     expect(await store.read()).toMatchObject({ AccessToken: 'new-access', RefreshToken: 'new-refresh' });
-    expect(await service.context()).toMatchObject({ connected: true, version: '6.4.0' });
+    expect(await service.context()).toMatchObject({ connected: true, version });
     service.close();
     expect(await store.read()).not.toBeNull();
   });
   it('preserves the existing session after unsupported-version login and cancellation', async () => {
-    const { service, store, exchange } = await fixture('6.5.0');
+    const { service, store, exchange } = await fixture('6.6.0');
     const original = { AccessToken: 'old', RefreshToken: 'old-refresh', EnterpriseApiUri: 'https://old.example' };
     await store.write(original);
     const started = await service.auth({ action: 'login', server_url: 'https://example.com', force_login: true });

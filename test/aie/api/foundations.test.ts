@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { boundedBody } from '../../../src/aie/api/body.js';
 import { AieApi } from '../../../src/aie/api/client.js';
 import { serverUrl } from '../../../src/aie/api/server-url.js';
-import { supportedVersion } from '../../../src/aie/api/version.js';
+import { AieContractLine, aieProfile, contractLine, supportedVersion } from '../../../src/aie/api/version.js';
 import {
   checkReadback,
   preserveReadExtras,
@@ -29,15 +29,46 @@ afterEach(async () => {
 });
 
 describe('AIE compatibility and safe results', () => {
-  it.each(['6.3.0', '6.3.12.1234', '6.4.0', '6.4.1-rc.2+build'])('accepts %s with the same API contract', (version) =>
-    expect(supportedVersion(version)).toBe(version),
+  it.each(['6.3.0', '6.3.12.1234', '6.4.0', '6.4.1-rc.2+build', '6.5.0', '6.5.1-rc.1+build'])(
+    'accepts %s with the same API contract',
+    (version) => expect(supportedVersion(version)).toBe(version),
   );
-  it.each(['6.30.0', '6.2.9', '6.5.0', '7.3.0'])('rejects unsupported %s', (version) =>
+  it.each(['6.30.0', '6.2.9', '6.6.0', '7.3.0'])('rejects unsupported %s', (version) =>
     expect(() => supportedVersion(version)).toThrow(expect.objectContaining({ code: 'AIE_VERSION_UNSUPPORTED' })),
   );
   it.each(['', 'unknown', '6.4', null, {}])('distinguishes unknown version %j', (version) =>
     expect(() => supportedVersion(version)).toThrow(expect.objectContaining({ code: 'AIE_VERSION_UNKNOWN' })),
   );
+  it('resolves strict compatibility profiles without silently falling back for unsupported versions', () => {
+    expect(aieProfile(undefined)).toMatchObject({
+      line: AieContractLine.V63,
+      scanScopedIssueDetails: false,
+      projectScopedHistory: false,
+    });
+    expect(contractLine('6.3.1')).toBe(AieContractLine.V63);
+    expect(contractLine('6.4.0')).toBe(AieContractLine.V64);
+    expect(aieProfile(' 6.5.0 ')).toMatchObject({
+      line: AieContractLine.V65,
+      scanScopedIssueDetails: true,
+      projectScopedHistory: true,
+    });
+    for (const unsupported of ['6.2.9', '6.6.0', '7.0.0']) {
+      expect(() => aieProfile(unsupported)).toThrow(expect.objectContaining({ code: 'AIE_VERSION_UNSUPPORTED' }));
+      expect(() => validateWrite('ProjectSettingsUpdateModel', {}, unsupported)).toThrow(
+        expect.objectContaining({ code: 'AIE_VERSION_UNSUPPORTED' }),
+      );
+    }
+    for (const malformed of ['', '6.5', 'invalid']) {
+      expect(() => aieProfile(malformed)).toThrow(expect.objectContaining({ code: 'AIE_VERSION_UNKNOWN' }));
+    }
+    const api = new AieApi('https://example.com', 'token', vi.fn());
+    api.serverVersion = '6.6.0';
+    expect(() => api.issueDetails('p', 's', 'i')).toThrow(expect.objectContaining({ code: 'AIE_VERSION_UNSUPPORTED' }));
+    expect(() => api.issueHistory('p', 'b', 'i')).toThrow(expect.objectContaining({ code: 'AIE_VERSION_UNSUPPORTED' }));
+    expect(() => api.directoryContent('p', 'b', '', 1)).toThrow(
+      expect.objectContaining({ code: 'AIE_VERSION_UNSUPPORTED' }),
+    );
+  });
   it.each([
     'http://example.com',
     'https://user:password@example.com',

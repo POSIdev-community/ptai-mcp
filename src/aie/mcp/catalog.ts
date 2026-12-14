@@ -120,7 +120,7 @@ export const aieCatalog: Tool[] = [
         type: 'array',
         items: nonEmptyStringSchema,
         description:
-          'Module names, e.g. RaceConditionDetection (6.4), StaticCodeAnalysis, PatternMatching. view=summary lists observed values. Races use issue_type=Vulnerability and type such as Toctou.',
+          'Module names, e.g. RaceConditionDetection (6.4+), Asint (6.4+), StaticCodeAnalysis, PatternMatching. view=summary lists observed values. Races use issue_type=Vulnerability and type such as Toctou.',
       },
       file: {
         ...nonEmptyStringSchema,
@@ -220,7 +220,7 @@ export const aieCatalog: Tool[] = [
   defineTool({
     name: AieToolName.GetProjectSettings,
     description:
-      'Read one settings section, revision and current write schema. scan_id makes only section=scan values historical. In 6.4, scan settings expose searchForRaceConditionsEnabled and raceConditionSettings when available. include_template reads the policy template.',
+      'Read one settings section, revision and current write schema. scan_id makes only section=scan values historical. In 6.4+, scan settings expose searchForRaceConditionsEnabled, asintEnabled and asintSettings (plus raceConditionSettings in 6.4; useWeaknessDetection in 6.5) when available. include_template reads the policy template.',
     properties: {
       ...projectTargetProperties,
       section: settingsSectionSchema,

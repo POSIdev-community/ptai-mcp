@@ -46,14 +46,8 @@ export async function readDirectory(
   path = '',
   depth = 1,
 ): Promise<DirectoryRead> {
-  const target = { projectId, branchId, depth };
-
   try {
-    const tree: unknown = await api.json(
-      path
-        ? api.directories.apiDirectoryContentProjectIdBranchesBranchIdPathGetRaw({ ...target, path: branchPath(path) })
-        : api.directories.apiDirectoryContentProjectIdBranchesBranchIdGetRaw(target),
-    );
+    const tree: unknown = await api.directoryContent(projectId, branchId, branchPath(path), depth);
 
     return directoryContent(tree);
   } catch (error) {
@@ -69,8 +63,9 @@ export async function sourcesReady(api: AieApi, projectId: string, branchId: str
   await new Findings(api).branch(projectId, branchId);
   const branch = await api.json(api.branches.apiBranchesBranchIdGetRaw({ branchId }));
   const settings = await api.json(api.branches.apiBranchesBranchIdSourcesSettingsGetRaw({ branchId }));
+  const hasSources = (branch as { hasSources?: boolean }).hasSources;
 
-  if (!settings.scanTargetName || !(Date.parse(branch.sourcesChangingDate ?? '') > 0)) {
+  if (hasSources === false || !settings.scanTargetName || !(Date.parse(branch.sourcesChangingDate ?? '') > 0)) {
     throw new ToolError(ErrorCode.SourcesNotReady, 'The selected branch has no confirmed populated source target.', {
       effects: Effects.NotApplied,
       target: { project_id: projectId, branch_id: branchId },
@@ -81,9 +76,7 @@ export async function sourcesReady(api: AieApi, projectId: string, branchId: str
 
   try {
     // Readiness must not download an entire archive on older AIE releases.
-    const response: unknown = await api.json(
-      api.directories.apiDirectoryContentProjectIdBranchesBranchIdGetRaw({ projectId, branchId, depth: 1 }),
-    );
+    const response: unknown = await api.directoryContent(projectId, branchId, '', 1);
 
     const tree = directoryContent(response);
 

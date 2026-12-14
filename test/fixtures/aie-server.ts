@@ -1,5 +1,6 @@
 import yazl from 'yazl';
 import { AieApi } from '../../src/aie/api/client.js';
+import { AieContractLine, aieProfile } from '../../src/aie/api/version.js';
 
 export const ids = {
   project: '11111111-1111-1111-1111-111111111111',
@@ -172,9 +173,11 @@ export class AieFixture {
     sourceBeginLine: 7,
     vulnerableCode: { sourceFile: 'src/main.js', dataFlow: [] },
   };
+  public serverVersion = '6.4.0.1234';
   public sourceDate = '2026-11-10T12:00:00Z';
   public hasSources = true;
   public currentDirectoryFormat = false;
+  public pathRequiredForRootDirectory = false;
   public issues?: JsonObject[];
   public readonly titles = new Map<string, string>();
   public queueMode: 'queued' | 'assigned' | 'running' | 'missing' = 'queued';
@@ -187,8 +190,14 @@ export class AieFixture {
   private readonly zip = archive();
 
   public api(token = 'synthetic-access') {
-    return new AieApi('https://aie.test', token, this.request);
+    const client = new AieApi('https://aie.test', token, this.request);
+    client.serverVersion = this.serverVersion;
+    return client;
   }
+  private get profile() {
+    return aieProfile(this.serverVersion);
+  }
+
   private nextId() {
     return `bbbbbbbb-bbbb-bbbb-bbbb-${String(this.counter++).padStart(12, '0')}`;
   }
@@ -213,7 +222,7 @@ export class AieFixture {
       this.onWrite?.(pathname, object);
     }
     if (pathname === '/api/versions/package/current') {
-      return new Response('6.4.0.1234', { headers: { 'Content-Type': 'text/plain' } });
+      return new Response(this.serverVersion, { headers: { 'Content-Type': 'text/plain' } });
     }
     if (pathname === '/api/auth/users/current') {
       return json({ id: ids.user, login: 'fixture' });
@@ -234,7 +243,12 @@ export class AieFixture {
       return json(ids.project);
     }
     if (pathname === `/api/branches/${ids.branch}`) {
-      return json({ id: ids.branch, name: 'main', sourcesChangingDate: this.sourceDate });
+      return json({
+        id: ids.branch,
+        name: 'main',
+        sourcesChangingDate: this.sourceDate,
+        ...(this.profile.line === AieContractLine.V65 ? { hasSources: this.hasSources } : {}),
+      });
     }
     if (pathname === `/api/projects/${ids.project}/branches`) {
       if (method === 'POST') {
@@ -251,6 +265,9 @@ export class AieFixture {
     }
     if (pathname.startsWith(`/api/directoryContent/${ids.project}/branches/${ids.branch}`)) {
       const prefix = `/api/directoryContent/${ids.project}/branches/${ids.branch}`;
+      if (this.pathRequiredForRootDirectory && pathname === prefix) {
+        return json({}, 404);
+      }
       const path = pathname.slice(prefix.length).replace(/^\//, '').replace(/\\/g, '/');
       const tree = sourceDirectory(
         this.hasSources ? this.sourceFiles : new Map(),
@@ -331,11 +348,19 @@ export class AieFixture {
       if (scan[2] === 'issues') {
         return json(this.issues ?? [this.issue]);
       }
+      if (scan[2] === `issues/${ids.issue}` && this.profile.scanScopedIssueDetails) {
+        const full = structuredClone(this.issue);
+        delete full.scanResultId;
+        return json(full);
+      }
       if (scan[2] === 'errors') {
         return json([{ level: 'Warning', message: 'synthetic diagnostic', isCritical: false }]);
       }
     }
     if (pathname === `/api/projects/${ids.project}/issues/${ids.issue}`) {
+      if (this.profile.scanScopedIssueDetails) {
+        return json({}, 404);
+      }
       return json(this.issue);
     }
     if (pathname === `/api/projects/${ids.project}/issues/${ids.issue}/state`) {
@@ -361,6 +386,20 @@ export class AieFixture {
       ]);
     }
     if (pathname === `/api/history/branches/${ids.branch}`) {
+      if (this.profile.projectScopedHistory) {
+        return json({}, 404);
+      }
+      return json([
+        {
+          id: this.comment ? 2 : 1,
+          relatedEntityId: ids.issue,
+          changeObjectType: 'IssueApprovalState',
+          changedDateTime: '2026-11-10T12:00:00Z',
+          comment: this.comment,
+        },
+      ]);
+    }
+    if (pathname === `/api/history/projects/${ids.project}`) {
       return json([
         {
           id: this.comment ? 2 : 1,

@@ -5,6 +5,7 @@ import { schemas as observed63 } from '../../vendor/aie-v63/observed.js';
 import { ApiErrorType } from '../../vendor/aie-v63/src/models/index.js';
 import { FetchError } from '../../vendor/aie-v63/src/runtime.js';
 import { schemas as schemas64 } from '../../vendor/aie-v64/contract.js';
+import { schemas as schemas65 } from '../../vendor/aie-v65/contract.js';
 import { boundedBody } from './body.js';
 import { tlsError } from './tls-diagnostics.js';
 
@@ -12,6 +13,7 @@ const knownServerCodes = new Set<string>([
   ...Object.values(ApiErrorType),
   ...(observed63.ApiErrorType.enum as string[]),
   ...(schemas64.ApiErrorType.enum as string[]),
+  ...(schemas65.ApiErrorType.enum as string[]),
 ]);
 
 const statusCodes = new Map<number, ErrorCode>([
@@ -110,6 +112,18 @@ function nextAction(status: number, code: ErrorCode, serverCode: string): string
 
   if (serverCode === 'ASINT_NAIRA_INTEGRATION_DISABLED') {
     return 'Ask the AIE administrator to enable the Asint/Naira integration, or disable that option in project settings.';
+  }
+
+  if (
+    serverCode === 'NAIRA_AGREEMENT_NOT_ACCEPTED' ||
+    serverCode === 'NAIRA_AGREEMENT_CHANGED' ||
+    serverCode === 'NAIRA_AGREEMENT_UNAVAILABLE'
+  ) {
+    return 'Ask the AIE administrator to check or accept the Naira agreement, or disable useNaira in project settings.';
+  }
+
+  if (serverCode === 'INVALID_MODULES_FOR_WEAKNESS_DETECTION') {
+    return 'Enable StaticCodeAnalysis for supported JSA languages before enabling useWeaknessDetection.';
   }
 
   return 'Inspect the target and request parameters.';

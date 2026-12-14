@@ -71,20 +71,7 @@ export class Sources {
 
     // DefaultProjectSettingsModel is the server's initial wizard state. Build
     // only BaseCreateProjectModel fields, never send the whole read DTO back.
-    const configuration = {
-      id: projectId,
-      name,
-      projectUrl: defaults.projectUrl ?? '',
-      languages: defaults.languages,
-      whiteBox: defaults.whiteBoxSettings ?? defaults.whiteBox,
-      blackBoxEnabled: defaults.blackBoxEnabled ?? false,
-      blackBox: defaults.blackBoxEnabled ? (defaults.blackBoxSettings ?? defaults.blackBox) : undefined,
-      priority: defaults.priority,
-      preferredAgentsSettings: defaults.preferredAgentsSettings,
-      projectTargetBasedType: ProjectTargetBasedType.SourceBased,
-      automatedAiTriageEnabled: defaults.automatedAiTriageEnabled ?? false,
-      automatedAiTriageMinSeverity: defaults.automatedAiTriageMinSeverity,
-    };
+    const configuration = buildCreateConfiguration(projectId, name, defaults);
 
     const write = writable(
       WriteModelName.CreateProject,
@@ -359,4 +346,22 @@ export class Sources {
       aiproj_converted: archive.aiproj_converted,
     };
   }
+}
+
+function buildCreateConfiguration(projectId: string, name: string, defaults: JsonObject) {
+  return {
+    id: projectId,
+    name,
+    projectUrl: defaults.projectUrl ?? '',
+    languages: defaults.languages,
+    whiteBox: defaults.whiteBoxSettings ?? defaults.whiteBox,
+    asintSettings: defaults.asintSettings,
+    blackBoxEnabled: defaults.blackBoxEnabled ?? false,
+    blackBox: defaults.blackBoxEnabled ? (defaults.blackBoxSettings ?? defaults.blackBox) : undefined,
+    priority: defaults.priority,
+    preferredAgentsSettings: defaults.preferredAgentsSettings,
+    projectTargetBasedType: ProjectTargetBasedType.SourceBased,
+    automatedAiTriageEnabled: defaults.automatedAiTriageEnabled ?? false,
+    automatedAiTriageMinSeverity: defaults.automatedAiTriageMinSeverity,
+  };
 }
