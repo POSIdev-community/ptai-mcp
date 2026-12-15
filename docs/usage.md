@@ -307,7 +307,7 @@ Historical reads return historical values and revisions, with
 Updates preserve untouched sections, including Asint. Unrecognized top-level
 scan settings block the write before PUT.
 
-For race detection on AIE 6.4, read `section=scan`, then use
+For race detection on AIE 6.4 and 6.5, read `section=scan`, then use
 `aie_update_project_settings` to set
 `whiteBoxSettings.searchForRaceConditionsEnabled=true`. Leave other module choices
 unchanged unless requested. AIE checks languages, license, integrations,

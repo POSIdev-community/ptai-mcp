@@ -39,7 +39,7 @@ See the [tool reference](docs/usage.md#tools-and-requirements) for tool names.
 
 ## Work with AIE
 
-You need network access to AIE **6.3.x or 6.4.x** and an account with access to
+You need network access to AIE **6.3.x, 6.4.x, or 6.5.x** and an account with access to
 the relevant projects. The local analyzer bundle is not required.
 
 1. Ask your agent: "Connect to AIE at `https://aie.example.com` and show my
