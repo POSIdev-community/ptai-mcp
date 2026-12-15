@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -5,20 +6,29 @@ import { ErrorCode } from '../../shared/error-codes.js';
 import { ToolError } from '../../shared/errors.js';
 import { NodeErrorCode } from '../../shared/io-constants.js';
 import { type SharedSession } from './models.js';
-import { SessionCodec, sessionFingerprint } from './session-codec.js';
+import { compatibleSessionCodecs, SessionCodec, sessionFingerprint } from './session-codec.js';
 import { withSessionLock } from './session-lock.js';
+
+const unreadablePrefix = 'unreadable:';
 
 export class SessionStorage {
 
+  private readonly codec: SessionCodec;
+  private readonly decoders: readonly SessionCodec[];
+
   public constructor(
     public readonly file: string,
-    private readonly codec = new SessionCodec(),
-  ) {}
+    codec?: SessionCodec,
+    decoders?: readonly SessionCodec[],
+  ) {
+    this.codec = codec ?? new SessionCodec();
+    this.decoders = decoders ?? (codec ? [codec] : compatibleSessionCodecs());
+  }
 
   public async read(): Promise<SharedSession | null> {
     for (let attempt = 0; attempt < 10; attempt++) {
       try {
-        return this.codec.decode(await fs.readFile(this.file, 'utf8'));
+        return this.decode(await fs.readFile(this.file, 'utf8'));
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === NodeErrorCode.NotFound) {
           return null;
@@ -26,13 +36,7 @@ export class SessionStorage {
 
         // BE4P writes in place. A partial write is not a logout event.
         if (attempt === 9) {
-          throw new ToolError(
-            ErrorCode.SessionUnreadable,
-            'The shared session cannot be read. It has not been overwritten.',
-            {
-              next_action: 'Check the session file permissions and OS identity; sign in again if needed.',
-            },
-          );
+          throw sessionUnreadableError();
         }
 
         await delay(50);
@@ -40,6 +44,20 @@ export class SessionStorage {
     }
 
     return null;
+  }
+
+  public async readForWrite(allowUnreadable = false): Promise<{ session: SharedSession | null; fingerprint: string }> {
+    try {
+      const session = await this.read();
+
+      return { session, fingerprint: sessionFingerprint(session) };
+    } catch (error) {
+      if (!allowUnreadable || !(error instanceof ToolError) || error.code !== ErrorCode.SessionUnreadable) {
+        throw error;
+      }
+
+      return { session: null, fingerprint: await this.unreadableFingerprint() };
+    }
   }
 
   public async write(value: SharedSession, expected?: string, beforeCommit?: () => void) {
@@ -88,12 +106,46 @@ export class SessionStorage {
   }
 
   private async verify(expected?: string) {
-    if (expected !== undefined && sessionFingerprint(await this.read()) !== expected) {
+    if (expected === undefined) {
+      return;
+    }
+
+    const current = await this.readForWrite(expected.startsWith(unreadablePrefix));
+
+    if (current.fingerprint !== expected) {
       throw new ToolError(
         ErrorCode.ContextChanged,
         'Shared session changed during the operation. The newer record has been preserved.',
       );
     }
+  }
+
+  private async unreadableFingerprint(): Promise<string> {
+    try {
+      const raw = await fs.readFile(this.file);
+
+      return `${unreadablePrefix}${createHash('sha256').update(raw).digest('hex')}`;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === NodeErrorCode.NotFound) {
+        return sessionFingerprint(null);
+      }
+
+      throw sessionUnreadableError();
+    }
+  }
+
+  private decode(encoded: string): SharedSession {
+    let lastError: unknown;
+
+    for (const candidate of this.decoders) {
+      try {
+        return candidate.decode(encoded);
+      } catch (error) {
+        lastError = error;
+      }
+    }
+
+    throw lastError;
   }
 
   private async withLock<T>(action: () => Promise<T>): Promise<T> {
@@ -107,4 +159,10 @@ export class SessionStorage {
 
     return withSessionLock(this.file, action);
   }
+}
+
+function sessionUnreadableError(): ToolError {
+  return new ToolError(ErrorCode.SessionUnreadable, 'The shared session cannot be read. It has not been overwritten.', {
+    next_action: 'Check the session file permissions and OS identity; sign in again with force_login=true if needed.',
+  });
 }

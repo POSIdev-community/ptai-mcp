@@ -18,7 +18,7 @@ export class PmCatalog {
   public constructor(private readonly api: AieApi) {}
 
   public schema(kind: PmKind) {
-    return writeSchema(this.model(kind));
+    return writeSchema(this.model(kind), this.api.serverVersion);
   }
 
   public async list(kind: PmKind): Promise<unknown[]> {
@@ -83,7 +83,7 @@ export class PmCatalog {
   private async create(kind: PmKind, model: string, value: JsonObject) {
     const action = PmAction.Create;
 
-    validateWrite(model, value);
+    validateWrite(model, value, this.api.serverVersion);
     const before = kind === PmKind.Types ? [] : await this.list(kind);
     const known = new Set(before.map((item) => record(item).id));
     let created = await this.createEntry(kind, value);
@@ -167,7 +167,7 @@ export class PmCatalog {
   }
 
   private toWrite(kind: PmKind, value: JsonObject) {
-    const body = writable(this.model(kind), value);
+    const body = writable(this.model(kind), value, this.api.serverVersion);
 
     if (kind === PmKind.Rules) {
       body.vulnerabilityTypeId = value.vulnerabilityType ? record(value.vulnerabilityType).id : null;
@@ -192,7 +192,7 @@ export class PmCatalog {
     const current = await this.read(kind, id);
     verifyRevision(current, baseRevision);
     const updated = record(merge(this.toWrite(kind, current), changes));
-    validateWrite(model, updated);
+    validateWrite(model, updated, this.api.serverVersion);
 
     if (kind === PmKind.Rules) {
       await this.api.empty(this.api.configs.apiConfigsPmRulesIdPutRaw({ id, pmRuleCreateUpdateModel: updated }));
@@ -200,7 +200,7 @@ export class PmCatalog {
       await this.api.empty(
         this.api.groups.apiConfigsPmGroupsIdPatchRaw({
           id,
-          pMGroupUpsertModel: writeDto(WriteModelName.PmGroup, updated),
+          pMGroupUpsertModel: writeDto(WriteModelName.PmGroup, updated, this.api.serverVersion),
         }),
       );
     }
@@ -230,7 +230,7 @@ export class PmCatalog {
       case PmKind.Groups:
         await this.api.empty(
           this.api.groups.apiConfigsPmGroupsPostRaw({
-            pMGroupUpsertModel: writeDto(WriteModelName.PmGroup, value),
+            pMGroupUpsertModel: writeDto(WriteModelName.PmGroup, value, this.api.serverVersion),
           }),
         );
         break;

@@ -74,18 +74,17 @@ export class Findings {
   }
 
   public async details(projectId: string, scanId: string, issueId: string, branchId?: string) {
+    const { scanScopedIssueDetails } = this.api.profile;
     const scan = await this.scan(projectId, scanId, branchId);
-    const issue = await this.api.json(
-      this.api.projects.apiProjectsProjectIdIssuesIssueIdGetRaw({ projectId, issueId }),
-    );
+    const issue = await this.api.issueDetails(projectId, scanId, issueId);
 
-    if (issue.id !== issueId || !issue.scanResultId) {
+    if (issue.id !== issueId || (!scanScopedIssueDetails && !issue.scanResultId)) {
       throw new ToolError(ErrorCode.TargetMismatch, 'The issue does not belong to the selected scan.', {
         effects: Effects.NotApplied,
       });
     }
 
-    if (issue.scanResultId !== scanId) {
+    if (issue.scanResultId && issue.scanResultId !== scanId) {
       // Incremental scans can reuse issue records from earlier scans.
       await this.scan(projectId, issue.scanResultId, scan.branchId ?? undefined);
       const members = await this.api.json(
@@ -104,8 +103,8 @@ export class Findings {
       branch_id: scan.branchId,
       scan_id: scanId,
       issue_id: issueId,
-      issue_record_scan_id: issue.scanResultId,
-      evidence_reused: issue.scanResultId !== scanId,
+      issue_record_scan_id: issue.scanResultId ?? scanId,
+      evidence_reused: Boolean(issue.scanResultId && issue.scanResultId !== scanId),
       evidence_source: 'stored_issue_record',
       issue,
       source_revision: 'not_proven_by_issue_response',
@@ -135,16 +134,32 @@ export class Findings {
       return { ...target, state, verified: true, no_op: true, effects: Effects.NotApplied };
     }
 
-    const prior = comment ? await this.commentHistory(before.branch_id, issueId).catch(() => null) : null;
+    const prior = comment ? await this.commentHistory(projectId, before.branch_id, issueId).catch(() => null) : null;
+
     await this.writeTriage(projectId, issueId, state, comment, changed);
 
+    return this.readbackTriage(projectId, before.branch_id, scanId, issueId, state, comment, prior, target);
+  }
+
+  private async readbackTriage(
+    projectId: string,
+    branchId: string,
+    scanId: string,
+    issueId: string,
+    state: 'Approval' | 'Discard' | 'None',
+    comment: string,
+    prior: ChangeHistoryRowModel[] | null,
+    target: Record<string, string>,
+  ) {
     try {
-      const saved = await this.details(projectId, scanId, issueId, before.branch_id);
+      const saved = await this.details(projectId, scanId, issueId, branchId);
       this.assertTriage(saved.issue.approvalState === state, 'state', target);
 
       if (comment) {
-        await this.verifyComment(before.branch_id, issueId, comment, prior, target);
+        await this.verifyComment(projectId, branchId, issueId, comment, prior, target);
       }
+
+      const historyScope = this.api.profile.projectScopedHistory ? 'project_history' : 'branch_history';
 
       return {
         ...target,
@@ -152,7 +167,7 @@ export class Findings {
         comment,
         verified: true,
         effects: Effects.Applied,
-        comment_readback: comment ? 'branch_history' : 'not_requested',
+        comment_readback: comment ? historyScope : 'not_requested',
         verification_scope: 'selected_issue_only',
         synchronization:
           'Updating a shared issue affects its incremental results. AIE synchronizes matching hashes to other branches asynchronously; readback covers the selected issue only.',
@@ -201,6 +216,7 @@ export class Findings {
   }
 
   private async verifyComment(
+    projectId: string,
     branchId: string,
     issueId: string,
     comment: string,
@@ -215,7 +231,7 @@ export class Findings {
       });
     }
 
-    const rows = await this.commentHistory(branchId, issueId);
+    const rows = await this.commentHistory(projectId, branchId, issueId);
     const fresh = rows.some(
       (row) => row.comment === comment && !prior.some((old) => JSON.stringify(old) === JSON.stringify(row)),
     );
@@ -223,10 +239,8 @@ export class Findings {
     this.assertTriage(fresh, 'comment', target);
   }
 
-  private async commentHistory(branchId: string, issueId: string) {
-    const rows = await this.api.json(
-      this.api.history.apiHistoryBranchesBranchIdGetRaw({ branchId, entityId: issueId }),
-    );
+  private async commentHistory(projectId: string, branchId: string, issueId: string) {
+    const rows = await this.api.issueHistory(projectId, branchId, issueId);
 
     return rows.filter(
       (row) =>

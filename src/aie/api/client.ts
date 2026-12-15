@@ -20,12 +20,15 @@ import { ScanQueueApi } from '../../vendor/aie-v63/src/apis/ScanQueueApi.js';
 import { StoreApi } from '../../vendor/aie-v63/src/apis/StoreApi.js';
 import { UserApi } from '../../vendor/aie-v63/src/apis/UserApi.js';
 import { VersionApi } from '../../vendor/aie-v63/src/apis/VersionApi.js';
+import type { ChangeHistoryRowModel, VulnerabilityFullModel } from '../../vendor/aie-v63/src/models/index.js';
 import { type ApiResponse, Configuration, FetchError } from '../../vendor/aie-v63/src/runtime.js';
+import { ChangeHistoryV65Api, ProjectsV65Api } from '../../vendor/aie-v65/apis.js';
 import { boundedBody } from './body.js';
 import { httpError, networkError } from './http-errors.js';
 import { aieRequest } from './transport.js';
+import { type AieCapabilities, AieContractLine, aieProfile } from './version.js';
 
-/** All domain requests use the generated AI.Api.Client 6.3 client, never a tool-supplied URL. */
+/** Composes generated AI.Api.Client endpoints (never tool-supplied URLs) and routes versioned endpoints. */
 export class AieApi {
 
   public readonly origin: string;
@@ -51,6 +54,8 @@ export class AieApi {
   public readonly files: FileContentApi;
   public readonly directories: DirectoryContentApi;
 
+  private readonly projectsV65: ProjectsV65Api;
+  private readonly historyV65: ChangeHistoryV65Api;
   private readonly request: typeof fetch;
   private readonly changingResponses = new WeakSet<Response>();
 
@@ -84,6 +89,12 @@ export class AieApi {
     this.history = new ChangeHistoryApi(config);
     this.files = new FileContentApi(config);
     this.directories = new DirectoryContentApi(config);
+    this.projectsV65 = new ProjectsV65Api(config);
+    this.historyV65 = new ChangeHistoryV65Api(config);
+  }
+
+  public get profile(): AieCapabilities {
+    return aieProfile(this.serverVersion);
   }
 
   public scoped(signal: AbortSignal): AieApi {
@@ -93,6 +104,38 @@ export class AieApi {
     scoped.recoverUnauthorized = this.recoverUnauthorized;
 
     return scoped;
+  }
+
+  public issueDetails(projectId: string, scanId: string, issueId: string): Promise<VulnerabilityFullModel> {
+    if (this.profile.scanScopedIssueDetails) {
+      return this.json(
+        this.projectsV65.apiProjectsProjectIdScanResultsScanResultIdIssuesIssueIdGetRaw({
+          projectId,
+          scanResultId: scanId,
+          issueId,
+        }),
+      );
+    }
+
+    return this.json(this.projects.apiProjectsProjectIdIssuesIssueIdGetRaw({ projectId, issueId }));
+  }
+
+  public issueHistory(projectId: string, branchId: string, issueId: string): Promise<ChangeHistoryRowModel[]> {
+    if (this.profile.projectScopedHistory) {
+      return this.json(this.historyV65.apiHistoryProjectsProjectIdGetRaw({ projectId, entityId: issueId }));
+    }
+
+    return this.json(this.history.apiHistoryBranchesBranchIdGetRaw({ branchId, entityId: issueId }));
+  }
+
+  public directoryContent(projectId: string, branchId: string, path: string, depth: number): Promise<unknown> {
+    const target = { projectId, branchId, depth };
+
+    if (path) {
+      return this.json(this.directories.apiDirectoryContentProjectIdBranchesBranchIdPathGetRaw({ ...target, path }));
+    }
+
+    return this.rootDirectoryContent(target, this.profile.line === AieContractLine.V65);
   }
 
   public async json<T>(call: Promise<ApiResponse<T>>): Promise<T> {
@@ -163,6 +206,24 @@ export class AieApi {
       }
 
       throw error;
+    }
+  }
+
+  private async rootDirectoryContent(
+    target: { projectId: string; branchId: string; depth: number },
+    allowEmptyPathFallback: boolean,
+  ): Promise<unknown> {
+    try {
+      return await this.json(this.directories.apiDirectoryContentProjectIdBranchesBranchIdGetRaw(target));
+    } catch (error) {
+      if (!allowEmptyPathFallback || !(error instanceof ToolError) || error.code !== ErrorCode.NotFound) {
+        throw error;
+      }
+
+      // Some 6.5 OpenAPI specs omit the pathless root route; fall back to `{path: ""}` only when it returns 404.
+      return this.json(
+        this.directories.apiDirectoryContentProjectIdBranchesBranchIdPathGetRaw({ ...target, path: '' }),
+      );
     }
   }
 

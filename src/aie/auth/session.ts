@@ -290,7 +290,9 @@ export class Sessions {
   }
 
   private async login(args: AuthArguments) {
-    const old = await this.storage.read();
+    const force = Boolean(args.force_login);
+    const current = await this.storage.readForWrite(force);
+    const old = current.session;
     const origin = this.loginOrigin(args, old);
 
     if (!origin) {
@@ -300,7 +302,7 @@ export class Sessions {
       });
     }
 
-    if (!args.force_login && old && serverUrl(old.EnterpriseApiUri) === origin) {
+    if (!force && old && serverUrl(old.EnterpriseApiUri) === origin) {
       const reused = await this.reuseSession();
 
       if (reused) {
@@ -308,13 +310,13 @@ export class Sessions {
       }
     }
 
-    if (!args.force_login && this.attempt?.origin === origin && this.attempt.pending()) {
+    if (!force && this.attempt?.origin === origin && this.attempt.pending()) {
       return { connected: false, login: this.attempt.view(), reused_attempt: true };
     }
 
     this.attempt?.cancel();
     this.attempt?.close();
-    const previous = sessionFingerprint(await this.storage.read());
+    const previous = current.fingerprint;
     const attempt = this.loginFactory(origin, async (code, signal) =>
       this.completeLogin(origin, code, signal, previous, attempt),
     );

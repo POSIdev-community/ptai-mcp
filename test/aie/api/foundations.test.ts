@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { boundedBody } from '../../../src/aie/api/body.js';
 import { AieApi } from '../../../src/aie/api/client.js';
 import { serverUrl } from '../../../src/aie/api/server-url.js';
-import { supportedVersion } from '../../../src/aie/api/version.js';
+import { AieContractLine, aieProfile, contractLine, supportedVersion } from '../../../src/aie/api/version.js';
 import {
   checkReadback,
   preserveReadExtras,
@@ -13,7 +13,12 @@ import {
   verifyRevision,
   writable,
 } from '../../../src/aie/api/write-schema.js';
-import { SessionCodec, sessionFingerprint } from '../../../src/aie/auth/session-codec.js';
+import {
+  compatibleSessionCodecs,
+  defaultSessionIdentity,
+  SessionCodec,
+  sessionFingerprint,
+} from '../../../src/aie/auth/session-codec.js';
 import { SessionStorage } from '../../../src/aie/auth/session-storage.js';
 import { matches } from '../../../src/aie/projects/findings.js';
 import { Operations } from '../../../src/aie/runtime/operations.js';
@@ -29,15 +34,46 @@ afterEach(async () => {
 });
 
 describe('AIE compatibility and safe results', () => {
-  it.each(['6.3.0', '6.3.12.1234', '6.4.0', '6.4.1-rc.2+build'])('accepts %s with the same API contract', (version) =>
-    expect(supportedVersion(version)).toBe(version),
+  it.each(['6.3.0', '6.3.12.1234', '6.4.0', '6.4.1-rc.2+build', '6.5.0', '6.5.1-rc.1+build'])(
+    'accepts %s with the same API contract',
+    (version) => expect(supportedVersion(version)).toBe(version),
   );
-  it.each(['6.30.0', '6.2.9', '6.5.0', '7.3.0'])('rejects unsupported %s', (version) =>
+  it.each(['6.30.0', '6.2.9', '6.6.0', '7.3.0'])('rejects unsupported %s', (version) =>
     expect(() => supportedVersion(version)).toThrow(expect.objectContaining({ code: 'AIE_VERSION_UNSUPPORTED' })),
   );
   it.each(['', 'unknown', '6.4', null, {}])('distinguishes unknown version %j', (version) =>
     expect(() => supportedVersion(version)).toThrow(expect.objectContaining({ code: 'AIE_VERSION_UNKNOWN' })),
   );
+  it('resolves strict compatibility profiles without silently falling back for unsupported versions', () => {
+    expect(aieProfile(undefined)).toMatchObject({
+      line: AieContractLine.V63,
+      scanScopedIssueDetails: false,
+      projectScopedHistory: false,
+    });
+    expect(contractLine('6.3.1')).toBe(AieContractLine.V63);
+    expect(contractLine('6.4.0')).toBe(AieContractLine.V64);
+    expect(aieProfile(' 6.5.0 ')).toMatchObject({
+      line: AieContractLine.V65,
+      scanScopedIssueDetails: true,
+      projectScopedHistory: true,
+    });
+    for (const unsupported of ['6.2.9', '6.6.0', '7.0.0']) {
+      expect(() => aieProfile(unsupported)).toThrow(expect.objectContaining({ code: 'AIE_VERSION_UNSUPPORTED' }));
+      expect(() => validateWrite('ProjectSettingsUpdateModel', {}, unsupported)).toThrow(
+        expect.objectContaining({ code: 'AIE_VERSION_UNSUPPORTED' }),
+      );
+    }
+    for (const malformed of ['', '6.5', 'invalid']) {
+      expect(() => aieProfile(malformed)).toThrow(expect.objectContaining({ code: 'AIE_VERSION_UNKNOWN' }));
+    }
+    const api = new AieApi('https://example.com', 'token', vi.fn());
+    api.serverVersion = '6.6.0';
+    expect(() => api.issueDetails('p', 's', 'i')).toThrow(expect.objectContaining({ code: 'AIE_VERSION_UNSUPPORTED' }));
+    expect(() => api.issueHistory('p', 'b', 'i')).toThrow(expect.objectContaining({ code: 'AIE_VERSION_UNSUPPORTED' }));
+    expect(() => api.directoryContent('p', 'b', '', 1)).toThrow(
+      expect.objectContaining({ code: 'AIE_VERSION_UNSUPPORTED' }),
+    );
+  });
   it.each([
     'http://example.com',
     'https://user:password@example.com',
@@ -100,6 +136,43 @@ describe('BE4P shared session codec and storage', () => {
     await fs.writeFile(file, 'partial');
     await expect(new SessionStorage(file).read()).rejects.toMatchObject({ code: 'AIE_SESSION_UNREADABLE' });
     expect(await fs.readFile(file, 'utf8')).toBe('partial');
+  });
+  it('aligns default Windows identity with .NET Environment.MachineName and decodes legacy hostname variants', async () => {
+    expect(
+      defaultSessionIdentity({
+        platform: 'win32',
+        env: { COMPUTERNAME: 'WS-AZHUKOV-PTDE' },
+        username: 'azhukov',
+        hostname: 'ws-azhukov-ptdemo.ptdemo.local',
+      }),
+    ).toEqual({ user: 'azhukov', machine: 'WS-AZHUKOV-PTDE' });
+    expect(
+      defaultSessionIdentity({
+        platform: 'win32',
+        env: {},
+        username: 'azhukov',
+        hostname: 'desktop-long-hostname-123.local',
+      }),
+    ).toEqual({ user: 'azhukov', machine: 'DESKTOP-LONG-HO' });
+
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ptai-compat-'));
+    temporary.push(root);
+    const file = path.join(root, 'shared_variables');
+    const source = {
+      platform: 'win32' as const,
+      env: { COMPUTERNAME: 'WS-AZHUKOV-PTDE' },
+      username: 'azhukov',
+      hostname: 'ws-azhukov-ptdemo',
+    };
+    const primary = defaultSessionIdentity(source);
+    const decoders = compatibleSessionCodecs(source);
+    const storage = new SessionStorage(file, new SessionCodec(primary.user, primary.machine), decoders);
+
+    await fs.writeFile(file, new SessionCodec('azhukov', 'ws-azhukov-ptdemo').encode(session));
+    expect(await storage.read()).toEqual(session);
+
+    await fs.writeFile(file, new SessionCodec('azhukov', 'WS-AZHUKOV-PTDE').encode(session));
+    expect(await storage.read()).toEqual(session);
   });
 });
 

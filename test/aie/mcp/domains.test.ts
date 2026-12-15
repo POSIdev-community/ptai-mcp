@@ -134,6 +134,49 @@ describe('AIE dispatcher browsing, context and triage', () => {
     });
     expect(f.server.calls.some((call) => call.method === 'POST')).toBe(false);
   });
+  it('completes core MCP workflows end-to-end against AIE 6.5.0', async () => {
+    const f = await fixture();
+    f.server.serverVersion = '6.5.0.1234';
+    f.server.currentDirectoryFormat = true;
+    f.server.settings.settings.asintSettings = { useNaira: false };
+    f.server.settings.settings.whiteBoxSettings = {
+      patternMatchingEnabled: true,
+      staticCodeAnalysisEnabled: true,
+      asintEnabled: true,
+      useWeaknessDetection: false,
+    };
+
+    expect((await f.call('aie_get_context', {})).structuredContent).toMatchObject({ version: '6.5.0.1234' });
+    expect((await f.call('aie_list_projects', {})).isError).not.toBe(true);
+    expect((await f.call('aie_list_branches', project)).isError).not.toBe(true);
+    expect((await f.call('aie_list_scans', branch)).isError).not.toBe(true);
+    expect((await f.call('aie_get_sources', { ...branch, kind: 'tree' })).isError).not.toBe(true);
+    expect((await f.call('aie_get_sources', { ...branch, kind: 'file', path: 'main.js' })).isError).not.toBe(true);
+    expect((await f.call('aie_list_issues', { ...branch, scan_id: ids.scan })).isError).not.toBe(true);
+    expect((await f.call('aie_get_issue_details', selected)).structuredContent).toMatchObject({
+      scan_id: ids.scan,
+      issue_record_scan_id: ids.scan,
+      evidence_reused: false,
+    });
+    expect(
+      (await f.call('aie_triage_issue', { ...selected, state: 'Approval', comment: 'Checked on 6.5.0' }))
+        .structuredContent,
+    ).toMatchObject({ verified: true, comment_readback: 'project_history' });
+    expect(
+      (
+        await f.call('aie_update_project_settings', {
+          ...project,
+          section: 'scan',
+          changes: { languages: ['Perl'], whiteBoxSettings: { useWeaknessDetection: true } },
+        })
+      ).structuredContent,
+    ).toMatchObject({ verified: true });
+
+    const launched = await f.call('aie_start_scan', branch);
+    expect(launched.isError).not.toBe(true);
+    const job = await terminal(f.dispatcher, String(launched.structuredContent!.operation_id));
+    expect(job).toMatchObject({ state: 'succeeded', effects: 'applied' });
+  });
 });
 
 describe('settings write DTOs, preservation and readback', () => {

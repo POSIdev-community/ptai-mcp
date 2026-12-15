@@ -328,17 +328,17 @@ describe('shared AIE session lifecycle', () => {
     await expect(service.require()).rejects.toMatchObject({ code: 'AIE_LOGIN_REQUIRED' });
     await expect(service.auth({ action: 'login' })).rejects.toMatchObject({ code: 'AIE_SERVER_REQUIRED' });
   });
-  it('validates 6.4 with the 6.3 API before publishing a new shared session', async () => {
-    const { service, store, exchange } = await fixture('6.4.0');
+  it.each(['6.4.0', '6.5.0'])('validates %s before publishing a new shared session', async (version) => {
+    const { service, store, exchange } = await fixture(version);
     await service.auth({ action: 'login', server_url: 'https://example.com' });
     await exchange();
     expect(await store.read()).toMatchObject({ AccessToken: 'new-access', RefreshToken: 'new-refresh' });
-    expect(await service.context()).toMatchObject({ connected: true, version: '6.4.0' });
+    expect(await service.context()).toMatchObject({ connected: true, version });
     service.close();
     expect(await store.read()).not.toBeNull();
   });
   it('preserves the existing session after unsupported-version login and cancellation', async () => {
-    const { service, store, exchange } = await fixture('6.5.0');
+    const { service, store, exchange } = await fixture('6.6.0');
     const original = { AccessToken: 'old', RefreshToken: 'old-refresh', EnterpriseApiUri: 'https://old.example' };
     await store.write(original);
     const started = await service.auth({ action: 'login', server_url: 'https://example.com', force_login: true });
@@ -359,5 +359,35 @@ describe('shared AIE session lifecycle', () => {
     });
     expect(await service.auth({ action: 'logout' })).toMatchObject({ shared_session_cleared: true });
     expect(await store.read()).toBeNull();
+  });
+  it('allows force_login to recover from an unreadable shared session while preserving concurrency safety', async () => {
+    const { service, store, exchange } = await fixture();
+    await fs.writeFile(store.file, 'unreadable-cipher');
+    await expect(service.require()).rejects.toMatchObject({ code: 'AIE_SESSION_UNREADABLE' });
+    await expect(service.auth({ action: 'login', server_url: 'https://example.com' })).rejects.toMatchObject({
+      code: 'AIE_SESSION_UNREADABLE',
+    });
+    expect(await fs.readFile(store.file, 'utf8')).toBe('unreadable-cipher');
+
+    await expect(service.auth({ action: 'login', force_login: true })).rejects.toMatchObject({
+      code: 'AIE_SERVER_REQUIRED',
+    });
+
+    const started = await service.auth({ action: 'login', server_url: 'https://example.com', force_login: true });
+    expect(started).toMatchObject({ connected: false, login: { state: 'waiting' } });
+    expect(await fs.readFile(store.file, 'utf8')).toBe('unreadable-cipher');
+    await exchange();
+    expect(await store.read()).toMatchObject({
+      AccessToken: 'new-access',
+      RefreshToken: 'new-refresh',
+      EnterpriseApiUri: 'https://example.com',
+    });
+
+    await fs.writeFile(store.file, 'corrupted-again');
+    await service.auth({ action: 'login', server_url: 'https://example.com', force_login: true });
+    const concurrent = { AccessToken: 'other', RefreshToken: 'other-r', EnterpriseApiUri: 'https://other.example' };
+    await fs.writeFile(store.file, new SessionCodec('test.user', 'TEST-MACHINE').encode(concurrent));
+    await expect(exchange()).rejects.toMatchObject({ code: 'AIE_CONTEXT_CHANGED' });
+    expect(await store.read()).toEqual(concurrent);
   });
 });

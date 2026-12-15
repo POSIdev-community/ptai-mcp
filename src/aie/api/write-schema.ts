@@ -6,7 +6,9 @@ import { contains, isUnsafeObjectKey, type JsonObject, record, revision } from '
 import { schemas as schemas63 } from '../../vendor/aie-v63/contract.js';
 import { schemas as observed63 } from '../../vendor/aie-v63/observed.js';
 import { schemas as schemas64 } from '../../vendor/aie-v64/contract.js';
+import { schemas as schemas65 } from '../../vendor/aie-v65/contract.js';
 import type { WriteModels } from './models.js';
+import { AieContractLine, contractLine } from './version.js';
 
 const writeSchemaCompiler = new Ajv({ strict: false, allErrors: true, validateFormats: false });
 const writeSchemas63 = { ...schemas63, ...observed63 };
@@ -43,7 +45,7 @@ export function writeSchema(name: string, version?: string): JsonObject {
 }
 
 export function validateWrite(name: string, value: unknown, version?: string) {
-  const key = `${version?.startsWith('6.4.') ? '6.4' : '6.3'}:${name}`;
+  const key = `${contractLine(version)}:${name}`;
   let validate = compiledWriteValidators.get(key);
 
   if (!validate) {
@@ -178,7 +180,14 @@ export function checkReadback(actual: unknown, expected: unknown) {
 }
 
 function schemaDefinitions(version?: string): Record<string, JsonObject> {
-  return version?.startsWith('6.4.') ? schemas64 : writeSchemas63;
+  switch (contractLine(version)) {
+    case AieContractLine.V65:
+      return schemas65;
+    case AieContractLine.V64:
+      return schemas64;
+    default:
+      return writeSchemas63;
+  }
 }
 
 function objectWriteSchema(schemas: Record<string, JsonObject>, name: string): JsonObject {

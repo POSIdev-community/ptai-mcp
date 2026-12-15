@@ -1,10 +1,17 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { httpError } from '../../../src/aie/api/http-errors.js';
+import { AieContractLine, aieProfile } from '../../../src/aie/api/version.js';
 import { validateWrite, writable, writeSchema } from '../../../src/aie/api/write-schema.js';
 import { parseToolCall } from '../../../src/aie/mcp/validation.js';
+import { PmCatalog } from '../../../src/aie/pm/catalog.js';
 import { Findings } from '../../../src/aie/projects/findings.js';
 import { Settings } from '../../../src/aie/settings/project-settings.js';
 import { verifyScanReadback } from '../../../src/aie/settings/scan-contract.js';
+import { SourceReader, sourcesReady } from '../../../src/aie/sources/source-reader.js';
+import { Sources } from '../../../src/aie/sources/source-service.js';
 import { AieFixture, ids } from '../../fixtures/aie-server.js';
 
 const recordScan = 'bbbbbbbb-bbbb-bbbb-bbbb-000000000001';
@@ -14,8 +21,8 @@ const issuesPath = `/api/projects/${ids.project}/scanResults/${ids.scan}/issues`
 
 function fixture(version = '6.4.0') {
   const server = new AieFixture();
+  server.serverVersion = version;
   const api = server.api();
-  api.serverVersion = version;
   return { server, api, settings: new Settings(api), findings: new Findings(api) };
 }
 
@@ -54,7 +61,7 @@ function incremental(version?: string) {
 }
 
 describe('versioned write contracts', () => {
-  it.each(['6.3.0', '6.4.0'])(
+  it.each(['6.3.0', '6.4.0', '6.5.0'])(
     'verifies reordered language flags on %s without altering the saved order',
     async (version) => {
       const f = fixture(version);
@@ -154,11 +161,11 @@ describe('versioned write contracts', () => {
     expect(f.api.scoped(new AbortController().signal).serverVersion).toBe(f.api.serverVersion);
   });
 
-  it.each(['6.3.0', '6.4.0'])('preserves observed Asint settings on %s', async (version) => {
+  it.each(['6.3.0', '6.4.0', '6.5.0'])('preserves observed Asint settings on %s', async (version) => {
     const f = fixture(version);
     f.server.settings.settings.asintSettings = { useNaira: true };
     f.server.settings.settings.whiteBoxSettings = {
-      ...(version.startsWith('6.4.') ? { searchForRaceConditionsEnabled: false } : {}),
+      ...(aieProfile(version).line !== AieContractLine.V63 ? { searchForRaceConditionsEnabled: false } : {}),
       asintEnabled: false,
     };
     const read = await f.settings.get(ids.project, 'scan');
@@ -221,6 +228,109 @@ describe('versioned write contracts', () => {
     });
     expect(f.server.calls.some((call) => call.method === 'PUT')).toBe(false);
   });
+
+  it('supports AIE 6.5.0 Perl, weakness detection, ASINT and updated error codes without raceConditionSettings', async () => {
+    const f = fixture('6.5.0');
+    f.server.settings.settings.asintSettings = { useNaira: false };
+    f.server.settings.settings.whiteBoxSettings = {
+      patternMatchingEnabled: true,
+      searchForRaceConditionsEnabled: false,
+      asintEnabled: true,
+      useWeaknessDetection: false,
+    };
+    const read = await f.settings.get(ids.project, 'scan');
+    const defs = read.write_schema.$defs as Record<string, Record<string, unknown>>;
+    expect(defs.ProjectSettingsUpdateModel.properties).not.toHaveProperty('raceConditionSettings');
+    expect(defs.WhiteBoxSettingsModel.properties).toHaveProperty('useWeaknessDetection');
+    expect((defs.LegacyProgrammingLanguageGroup as { enum: string[] }).enum).toContain('Perl');
+
+    const saved = await f.settings.update(ids.project, 'scan', {
+      languages: ['Perl'],
+      whiteBoxSettings: { useWeaknessDetection: true, asintEnabled: true },
+      asintSettings: { useNaira: true },
+    });
+    expect(saved.verified).toBe(true);
+    expect(f.server.settings.settings).toMatchObject({
+      languages: ['Perl'],
+      asintSettings: { useNaira: true },
+      whiteBoxSettings: { useWeaknessDetection: true, asintEnabled: true },
+    });
+
+    expect(() => validateWrite(scanModel, { whiteBoxSettings: { useWeaknessDetection: true } }, '6.4.0')).toThrow();
+    expect(() => validateWrite(scanModel, { languages: ['Perl'] }, '6.4.0')).toThrow();
+
+    const pm = new PmCatalog(f.api);
+    const rule = await pm.save('rules', 'create', undefined, {
+      name: 'perl rule',
+      value: 'marker',
+      dataFormat: 'Regex',
+      level: 'Low',
+      programmingLanguages: ['Perl'],
+      vulnerabilityTypeId: ids.type,
+      pmGroupIds: [],
+    });
+    expect(rule.verified).toBe(true);
+    expect(() => validateWrite('PmRuleCreateUpdateModel', { programmingLanguages: ['Perl'] }, '6.4.0')).toThrow();
+
+    for (const [serverCode, text] of [
+      ['INVALID_MODULES_FOR_WEAKNESS_DETECTION', 'StaticCodeAnalysis'],
+      ['NAIRA_AGREEMENT_NOT_ACCEPTED', 'Naira agreement'],
+      ['SARIF_INVALID_JSON', 'Inspect'],
+    ]) {
+      const error = await httpError(new Response(JSON.stringify({ errorCode: serverCode }), { status: 400 }), true);
+      expect(error.details).toMatchObject({ server_code: serverCode, effects: 'not_applied' });
+      expect(error.details.next_action).toContain(text);
+    }
+  });
+
+  it.each(['6.4.0', '6.5.0'])(
+    'preserves asintSettings from defaultSettings during project creation on %s',
+    async (version) => {
+      const f = fixture(version);
+      const request = f.server.request;
+      f.server.request = async (url, init) => {
+        if (String(url).endsWith('/defaultSettings')) {
+          return new Response(
+            JSON.stringify({
+              id: ids.project,
+              name: 'fixture',
+              languages: [],
+              whiteBox: { patternMatchingEnabled: false, asintEnabled: true },
+              asintSettings: { useNaira: true },
+              blackBoxEnabled: false,
+              priority: 'Medium',
+              projectTargetBasedType: 'SourceBased',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return request(url, init);
+      };
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ptai-create-asint-'));
+      try {
+        await fs.writeFile(path.join(root, 'main.pl'), 'print "ok";\n');
+        const sources = new Sources(f.server.api());
+        const created = await sources.create(root, 'fixture', 'main', undefined, undefined, {
+          signal: new AbortController().signal,
+          check() {},
+          stage() {},
+          applied() {},
+        });
+        expect(created.permanent).toBe(true);
+        const complete = f.server.calls.find((call) => call.path.endsWith('/completeConfiguration'))!.body as Record<
+          string,
+          unknown
+        >;
+        expect(complete).toMatchObject({
+          languages: [],
+          whiteBox: { asintEnabled: true },
+          asintSettings: { useNaira: true },
+        });
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe('incremental findings and complete evidence', () => {
@@ -307,5 +417,60 @@ describe('incremental findings and complete evidence', () => {
         { group: 'is_suppressed', value: 'false', count: 1 },
       ]),
     );
+  });
+
+  it('uses AIE 6.5.0 scan-scoped issue details, project history, and pathless-first directory endpoints', async () => {
+    const f = fixture('6.5.0');
+    f.server.currentDirectoryFormat = true;
+    f.server.issue.scanModule = 'Asint';
+    f.server.issue.type = 'ASINT-ASI-001';
+
+    const details = await f.findings.details(ids.project, ids.scan, ids.issue, ids.branch);
+    expect(details).toMatchObject({
+      scan_id: ids.scan,
+      issue_record_scan_id: ids.scan,
+      evidence_reused: false,
+      issue: { id: ids.issue, scanModule: 'Asint', type: 'ASINT-ASI-001' },
+    });
+    expect(details.issue).not.toHaveProperty('scanResultId');
+    expect(
+      f.server.calls.some(
+        (call) => call.path === `/api/projects/${ids.project}/scanResults/${ids.scan}/issues/${ids.issue}`,
+      ),
+    ).toBe(true);
+    expect(f.server.calls.some((call) => call.path === `/api/projects/${ids.project}/issues/${ids.issue}`)).toBe(false);
+
+    const triaged = await f.findings.triage(
+      ids.project,
+      ids.scan,
+      ids.issue,
+      'Approval',
+      'Confirmed on 6.5',
+      ids.branch,
+    );
+    expect(triaged).toMatchObject({ verified: true, comment_readback: 'project_history' });
+    expect(f.server.calls.some((call) => call.path === `/api/history/projects/${ids.project}`)).toBe(true);
+    expect(f.server.calls.some((call) => call.path === `/api/history/branches/${ids.branch}`)).toBe(false);
+
+    const reader = new SourceReader(f.api);
+    const tree = await reader.tree({ project_id: ids.project, branch_id: ids.branch, kind: 'tree', depth: 1 });
+    expect(tree.items).toEqual([{ path: 'main.js', kind: 'file' }]);
+    expect(await sourcesReady(f.api, ids.project, ids.branch)).toMatchObject({ source_directory_verified: true });
+    expect(
+      f.server.calls.some((call) => call.path === `/api/directoryContent/${ids.project}/branches/${ids.branch}`),
+    ).toBe(true);
+    expect(
+      f.server.calls.some((call) => call.path === `/api/directoryContent/${ids.project}/branches/${ids.branch}/`),
+    ).toBe(false);
+
+    f.server.pathRequiredForRootDirectory = true;
+    const fallbackTree = await reader.tree({ project_id: ids.project, branch_id: ids.branch, kind: 'tree', depth: 1 });
+    expect(fallbackTree.items).toEqual([{ path: 'main.js', kind: 'file' }]);
+    expect(
+      f.server.calls.some((call) => call.path === `/api/directoryContent/${ids.project}/branches/${ids.branch}/`),
+    ).toBe(true);
+
+    f.server.hasSources = false;
+    await expect(sourcesReady(f.api, ids.project, ids.branch)).rejects.toMatchObject({ code: 'AIE_SOURCES_NOT_READY' });
   });
 });
